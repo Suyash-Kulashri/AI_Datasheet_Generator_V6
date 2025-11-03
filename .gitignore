@@ -1,0 +1,102 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environment
+venv/
+ENV/
+env/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Environment Variables
+.env
+.env.local
+.env.*.local
+
+# Streamlit
+.streamlit/secrets.toml
+.streamlit/credentials.toml
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+*.cover
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp
+temp/
+tmp/
+
+# Generated PDFs (optional - uncomment if you don't want to track generated PDFs)
+# *.pdf
+# !lcm400_datasheet.pdf
+# !future_pdf.pdf
+
+# Documentation (generated)
+*_FEATURE.md
+*_FIX.md
+*_GUIDE.md
+*_STATUS.md
+ADAPTIVE_FONT_SIZING_FEATURE.md
+BLUE_HEADER_FIX.md
+BLUE_HEADER_USAGE.md
+DYNAMIC_BOX_TITLE_FEATURE.md
+ENHANCED_SAFETY_COMPLIANCE_FIX.md
+SAFETY_COMPLIANCE_DUPLICATION_FIX.md
+
+# Old/backup files
+*.bak
+*.old
+*_old.py
+*_backup.py
+
+# OS files
+Thumbs.db
+Desktop.ini
+
+# Package files
+*.zip
+AI_Datasheet_Generator_*.zip
+!AI_Datasheet_Generator_V4.zip
+
+# Comparison scripts
+compare_pdfs.py
+
