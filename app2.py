@@ -779,7 +779,7 @@ You are an expert engineering assistant with vision capabilities. Your task is t
 
 1.  **START WITH PRODUCT DESCRIPTION (CRITICAL):** Your output MUST begin IMMEDIATELY with a 2-4 sentence product description paragraph. DO NOT include:
     - Any title like "# [MODEL NAME]" or "## [MODEL NAME]"
-    - Any standalone lines like "900 Watts Bulk Front End" or "Total Power: 900 W"
+    - Any standalone lines like as in the provided pdf but matching with the current output model name.
     - Any "## DESCRIPTION" header
     
     The description should describe what the product is, its key features, typical applications, and main benefits. Look at the source text carefully - there's usually an introductory paragraph before any sections. Adapt it for the target model.

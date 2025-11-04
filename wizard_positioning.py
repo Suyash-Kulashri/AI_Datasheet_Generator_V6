@@ -9,6 +9,279 @@ from PIL import Image
 import io
 import re
 import base64
+import fitz  # PyMuPDF
+import os
+import json
+
+
+def render_pdf_preview_panel(pdf_bytes: bytes = None, max_height: int = 600):
+    """
+    Render a scrollable PDF preview panel showing all pages of the original PDF.
+    This helps users see the original PDF while placing images.
+    """
+    if pdf_bytes is None:
+        return None
+    
+    try:
+        # Check if we already have cached PDF pages
+        cache_key = 'pdf_preview_pages'
+        if cache_key in st.session_state:
+            pdf_pages = st.session_state[cache_key]
+        else:
+            # Convert PDF to images
+            pdf_document = fitz.open(stream=pdf_bytes, filetype="pdf")
+            pdf_pages = []
+            
+            for page_num in range(len(pdf_document)):
+                page = pdf_document[page_num]
+                # Render at 1.5x zoom for preview (balance between quality and size)
+                pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5))
+                img_data = pix.tobytes("png")
+                pdf_pages.append({
+                    'page_num': page_num + 1,
+                    'image_data': img_data,
+                    'width': pix.width,
+                    'height': pix.height
+                })
+            
+            pdf_document.close()
+            # Cache the pages
+            st.session_state[cache_key] = pdf_pages
+        
+        # Render in a scrollable container
+        with st.container():
+            st.markdown("### 📄 Original PDF Preview")
+            st.caption(f"Scroll to view all {len(pdf_pages)} pages")
+            
+            # Create a scrollable container using CSS
+            st.markdown(f"""
+            <style>
+            .pdf-preview-container {{
+                max-height: {max_height}px;
+                overflow-y: auto;
+                border: 2px solid #e2e8f0;
+                border-radius: 8px;
+                padding: 10px;
+                background: #f8f9fa;
+            }}
+            .pdf-page {{
+                margin-bottom: 20px;
+                border: 1px solid #cbd5e0;
+                border-radius: 4px;
+                padding: 10px;
+                background: white;
+            }}
+            </style>
+            """, unsafe_allow_html=True)
+            
+            # Render each page
+            for page_info in pdf_pages:
+                with st.container():
+                    st.markdown(f"**Page {page_info['page_num']}**")
+                    st.image(
+                        page_info['image_data'],
+                        use_container_width=True,
+                        caption=f"Page {page_info['page_num']}"
+                    )
+                    st.divider()
+        
+        return pdf_pages
+        
+    except Exception as e:
+        st.error(f"❌ Could not render PDF preview: {e}")
+        return None
+
+
+def analyze_images_with_openai_vision(sections: List[Dict], extracted_images: List[Dict], 
+                                      pdf_bytes: bytes = None) -> Dict:
+    """
+    🧠 AI-POWERED IMAGE ANALYSIS:
+    Uses OpenAI Vision to analyze the original PDF and match extracted images to sections/topics.
+    
+    Returns a mapping: {section_id: [relevant_image_indices]}
+    """
+    try:
+        from openai import OpenAI
+        
+        # Get OpenAI client
+        openai_api_key = os.getenv("OPENAI_API_KEY")
+        if not openai_api_key:
+            st.warning("⚠️ OpenAI API key not found. Showing all images.")
+            return {}
+        
+        openai_client = OpenAI(api_key=openai_api_key)
+        
+        # Check if we already have the mapping cached
+        cache_key = 'ai_image_section_mapping'
+        if cache_key in st.session_state and st.session_state.get('ai_image_analysis_done', False):
+            return st.session_state[cache_key]
+        
+        st.info("🧠 Analyzing images with Custom Vision... This may take 30-60 seconds.")
+        
+        # Step 1: Convert PDF to images for analysis (first 5 pages)
+        pdf_pages_base64 = []
+        if pdf_bytes:
+            try:
+                pdf_document = fitz.open(stream=pdf_bytes, filetype="pdf")
+                analysis_pages = min(5, len(pdf_document))
+                
+                for page_num in range(analysis_pages):
+                    page = pdf_document[page_num]
+                    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))  # 2x zoom
+                    img_data = pix.tobytes("png")
+                    img_base64 = base64.b64encode(img_data).decode()
+                    pdf_pages_base64.append(img_base64)
+                
+                pdf_document.close()
+            except Exception as e:
+                st.warning(f"⚠️ Could not convert PDF pages: {e}")
+        
+        # Step 2: Prepare extracted images for analysis
+        extracted_images_base64 = []
+        for idx, img in enumerate(extracted_images):
+            img_base64 = base64.b64encode(img['data']).decode()
+            extracted_images_base64.append({
+                'index': idx,
+                'filename': img.get('filename', f'image_{idx}.png'),
+                'data': img_base64,
+                'width': img.get('width', 0),
+                'height': img.get('height', 0)
+            })
+        
+        # Step 3: Prepare sections info
+        sections_info = []
+        for section in sections:
+            section_id = section.get('id', '')
+            # Normalize section ID for mapping
+            section_id_str = f"section_{section_id}" if isinstance(section_id, int) else str(section_id)
+            sections_info.append({
+                'id': section_id_str,  # Use normalized ID
+                'original_id': section_id,
+                'title': section.get('title', ''),
+                'content': section.get('content', '')[:500]  # First 500 chars
+            })
+        
+        # Step 4: Build the prompt for OpenAI Vision
+        vision_prompt = f"""
+You are an expert at analyzing technical PDF datasheets and matching images to sections/topics.
+
+I have:
+- {len(sections)} sections/topics from the generated content
+- {len(extracted_images)} extracted images from the original PDF
+
+SECTIONS/TOPICS (use the 'id' field when mapping images):
+{chr(10).join([f"{i+1}. ID: {s['id']} | Title: {s['title']} | Content: {s['content'][:200]}..." for i, s in enumerate(sections_info)])}
+
+TASK:
+1. Analyze the PDF pages (if provided) to understand the structure
+2. Analyze each extracted image to understand what it shows
+3. Match each image to the most relevant section/topic based on:
+   - Image content (what the image shows)
+   - Section topic (what the section discusses)
+   - Context from the original PDF
+
+Return your analysis as JSON in this format:
+{{
+    "image_mappings": [
+        {{"image_index": 0, "section_id": "section_1", "relevance_score": 0.95, "reason": "Shows mechanical drawing matching section topic"}},
+        {{"image_index": 1, "section_id": "section_2", "relevance_score": 0.88, "reason": "Shows connector pinout for specifications section"}},
+        ...
+    ]
+}}
+
+IMPORTANT:
+- Only include images that are RELEVANT to a section (relevance_score > 0.7)
+- An image can belong to multiple sections if it's relevant to both
+- Be specific about why each image matches each section
+"""
+
+        # Step 5: Prepare images for OpenAI Vision
+        vision_images = []
+        
+        # Add PDF pages (first 3 for context)
+        for page_img in pdf_pages_base64[:3]:
+            vision_images.append({
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:image/png;base64,{page_img}",
+                    "detail": "high"
+                }
+            })
+        
+        # Add extracted images (all of them)
+        for img in extracted_images_base64:
+            vision_images.append({
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:image/png;base64,{img['data']}",
+                    "detail": "high"
+                }
+            })
+        
+        # Step 6: Call OpenAI Vision
+        response = openai_client.chat.completions.create(
+            model="gpt-4o",
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": vision_prompt}
+                    ] + vision_images
+                }
+            ],
+            max_tokens=3000,
+            temperature=0.1
+        )
+        
+        # Step 7: Parse JSON response
+        response_text = response.choices[0].message.content
+        
+        # Extract JSON from response (handle markdown code blocks)
+        json_start = response_text.find('{')
+        json_end = response_text.rfind('}') + 1
+        
+        if json_start >= 0 and json_end > json_start:
+            json_text = response_text[json_start:json_end]
+            result = json.loads(json_text)
+            
+            # Build section-to-images mapping
+            section_image_map = {}
+            for mapping in result.get('image_mappings', []):
+                section_id = mapping.get('section_id')
+                image_index = mapping.get('image_index')
+                relevance = mapping.get('relevance_score', 0)
+                
+                # Only include if relevance > 0.7
+                if relevance > 0.7 and section_id:
+                    if section_id not in section_image_map:
+                        section_image_map[section_id] = []
+                    section_image_map[section_id].append({
+                        'image_index': image_index,
+                        'relevance': relevance,
+                        'reason': mapping.get('reason', '')
+                    })
+            
+            # Sort by relevance (highest first)
+            for section_id in section_image_map:
+                section_image_map[section_id].sort(key=lambda x: x['relevance'], reverse=True)
+            
+            # Cache the result
+            st.session_state[cache_key] = section_image_map
+            st.session_state['ai_image_analysis_done'] = True
+            
+            st.success(f"✅ AI Analysis Complete! Mapped {len([img for imgs in section_image_map.values() for img in imgs])} images to sections.")
+            
+            return section_image_map
+        else:
+            st.error("❌ Could not parse AI response")
+            return {}
+            
+    except Exception as e:
+        st.error(f"❌ AI Analysis failed: {e}")
+        import traceback
+        with st.expander("🐛 Error Details"):
+            st.code(traceback.format_exc())
+        return {}
 
 
 def inject_uniform_image_css():
@@ -363,6 +636,24 @@ class ImagePositioningWizard:
         
         section = sections[current_idx]
         
+        # 🧠 AI ANALYSIS: Run OpenAI Vision analysis when first entering Step 3
+        if not st.session_state.get('ai_image_analysis_done', False):
+            # Get PDF bytes for analysis
+            pdf_bytes = None
+            if 'uploaded_file_content' in st.session_state:
+                try:
+                    pdf_bytes = st.session_state.uploaded_file_content.read()
+                    st.session_state.uploaded_file_content.seek(0)  # Reset for later use
+                except:
+                    pass
+            
+            # Run AI analysis
+            section_image_map = analyze_images_with_openai_vision(
+                sections=sections,
+                extracted_images=st.session_state.extracted_images,
+                pdf_bytes=pdf_bytes
+            )
+        
         # Header
         st.markdown(f"## 📝 Step 3: Assign Images to Sections")
         st.markdown(f"**Section {current_idx + 1} of {len(sections)}**")
@@ -373,81 +664,294 @@ class ImagePositioningWizard:
         
         st.divider()
         
-        # Section info
-        st.markdown(f"### 📄 {section['title']}")
+        # 🎯 SPLIT VIEW: Main content area + PDF Preview sidebar
+        # Get PDF bytes for preview
+        pdf_bytes = None
+        if 'uploaded_file_content' in st.session_state:
+            try:
+                pdf_bytes = st.session_state.uploaded_file_content.read()
+                st.session_state.uploaded_file_content.seek(0)
+            except:
+                pass
         
-        # Content preview
-        with st.expander("📖 View Section Content", expanded=False):
-            content_preview = section['content'][:500]
-            if len(section['content']) > 500:
-                content_preview += "..."
-            st.text(content_preview)
+        # Create two columns: Main (70%) and PDF Preview (30%)
+        main_col, pdf_col = st.columns([7, 3])
         
-        st.divider()
-        
-        # Current selection
-        current_images = section.get('image_indices', [])
-        
-        if current_images:
-            st.markdown(f"**✅ {len(current_images)} image(s) selected:**")
+        with main_col:
+            # Section info
+            st.markdown(f"### 📄 {section['title']}")
             
-            sel_cols = st.columns(min(len(current_images), 4))
-            for idx, img_idx in enumerate(current_images):
-                with sel_cols[idx % 4]:
-                    if img_idx < len(st.session_state.extracted_images):
-                        img_data = st.session_state.extracted_images[img_idx]
+            # Content preview
+            with st.expander("📖 View Section Content", expanded=False):
+                content_preview = section['content'][:500]
+                if len(section['content']) > 500:
+                    content_preview += "..."
+                st.text(content_preview)
+        
+        with pdf_col:
+            # 📄 PDF PREVIEW PANEL: One page at a time with navigation
+            st.markdown("### 📄 Original PDF Preview")
+            
+            if pdf_bytes:
+                # Get cached PDF pages
+                cache_key = 'pdf_preview_pages'
+                if cache_key not in st.session_state:
+                    # Convert PDF to images (cached)
+                    try:
+                        pdf_document = fitz.open(stream=pdf_bytes, filetype="pdf")
+                        pdf_pages = []
                         
-                        # Render uniform image box
-                        render_uniform_image(img_data['data'], f"selected_{current_idx}_{img_idx}")
-                        st.caption(f"#{idx + 1}")
+                        with st.spinner("Loading PDF..."):
+                            for page_num in range(len(pdf_document)):
+                                page = pdf_document[page_num]
+                                # Render at 1.5x zoom for good quality
+                                pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5))
+                                img_data = pix.tobytes("png")
+                                pdf_pages.append({
+                                    'page_num': page_num + 1,
+                                    'image_data': img_data
+                                })
                         
-                        if st.button("🗑️ Remove", key=f"rem_{current_idx}_{img_idx}_{idx}", use_container_width=True):
-                            current_images.remove(img_idx)
-                            section['image_indices'] = current_images
-                            st.rerun()
-        else:
-            st.info("ℹ️ No images selected for this section yet")
-        
-        st.divider()
-        
-        # Available images (filtered by exclusions)
-        st.markdown("### 🖼️ Click to Add Images:")
-        
-        excluded_images = st.session_state.get('excluded_images', set())
-        available_images = [
-            i for i, img in enumerate(st.session_state.extracted_images)
-            if img['filename'] not in excluded_images
-        ]
-        
-        if not available_images:
-            st.warning("⚠️ No available images! Go back to Step 2 to include images.")
-        else:
-            st.caption(f"{len(available_images)} images available")
-            
-            # Show in grid (4 per row)
-            cols_per_row = 4
-            
-            for i in range(0, len(available_images), cols_per_row):
-                cols = st.columns(cols_per_row)
+                        pdf_document.close()
+                        st.session_state[cache_key] = pdf_pages
+                        st.success(f"✅ {len(pdf_pages)} pages loaded")
+                    except Exception as e:
+                        st.error(f"Could not load PDF: {e}")
+                        pdf_pages = []
+                else:
+                    pdf_pages = st.session_state[cache_key]
                 
-                for col_idx, img_idx in enumerate(available_images[i:i+cols_per_row]):
-                    with cols[col_idx]:
-                        img_data = st.session_state.extracted_images[img_idx]
-                        
-                        # Render uniform image box
-                        render_uniform_image(img_data['data'], f"assign_{current_idx}_{img_idx}")
-                        
-                        already_selected = img_idx in current_images
-                        
-                        if already_selected:
-                            st.info("✅ Added")
-                        else:
-                            if st.button(f"➕ Add", key=f"add_{current_idx}_{img_idx}", 
-                                       use_container_width=True, type="primary"):
-                                current_images.append(img_idx)
+                # Show one page at a time with navigation
+                if pdf_pages:
+                    total_pages = len(pdf_pages)
+                    
+                    # Initialize current page index in session state
+                    preview_page_key = 'pdf_preview_current_page'
+                    if preview_page_key not in st.session_state:
+                        st.session_state[preview_page_key] = 0
+                    
+                    current_page_idx = st.session_state[preview_page_key]
+                    
+                    # Ensure current page is within bounds
+                    if current_page_idx >= total_pages:
+                        current_page_idx = 0
+                        st.session_state[preview_page_key] = 0
+                    if current_page_idx < 0:
+                        current_page_idx = total_pages - 1
+                        st.session_state[preview_page_key] = total_pages - 1
+                    
+                    # Navigation buttons
+                    nav_col1, nav_col2, nav_col3, nav_col4 = st.columns([1, 1, 1, 1])
+                    
+                    with nav_col1:
+                        if st.button("⏮️ First", key="pdf_first", use_container_width=True):
+                            st.session_state[preview_page_key] = 0
+                            st.rerun()
+                    
+                    with nav_col2:
+                        if st.button("◀️ Prev", key="pdf_prev", use_container_width=True):
+                            if current_page_idx > 0:
+                                st.session_state[preview_page_key] = current_page_idx - 1
+                            else:
+                                st.session_state[preview_page_key] = total_pages - 1  # Wrap to last
+                            st.rerun()
+                    
+                    with nav_col3:
+                        if st.button("Next ▶️", key="pdf_next", use_container_width=True):
+                            if current_page_idx < total_pages - 1:
+                                st.session_state[preview_page_key] = current_page_idx + 1
+                            else:
+                                st.session_state[preview_page_key] = 0  # Wrap to first
+                            st.rerun()
+                    
+                    with nav_col4:
+                        if st.button("Last ⏭️", key="pdf_last", use_container_width=True):
+                            st.session_state[preview_page_key] = total_pages - 1
+                            st.rerun()
+                    
+                    # Page number display and jump
+                    page_num_col1, page_num_col2 = st.columns([2, 1])
+                    
+                    with page_num_col1:
+                        st.caption(f"Page {current_page_idx + 1} of {total_pages}")
+                    
+                    with page_num_col2:
+                        # Quick jump to page
+                        jump_page = st.number_input(
+                            "Jump to:",
+                            min_value=1,
+                            max_value=total_pages,
+                            value=current_page_idx + 1,
+                            key="pdf_jump",
+                            label_visibility="collapsed"
+                        )
+                        if jump_page != current_page_idx + 1:
+                            st.session_state[preview_page_key] = jump_page - 1
+                            st.rerun()
+                    
+                    st.divider()
+                    
+                    # Display current page in a fixed-height scrollable container
+                    current_page = pdf_pages[current_page_idx]
+                    
+                    # Create a bordered container with fixed max height for scrolling
+                    st.markdown("""
+                    <style>
+                    .pdf-page-viewer {
+                        max-height: 500px;
+                        overflow-y: auto;
+                        overflow-x: hidden;
+                        border: 2px solid #e2e8f0;
+                        border-radius: 8px;
+                        padding: 10px;
+                        background: #ffffff;
+                        box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+                    }
+                    </style>
+                    """, unsafe_allow_html=True)
+                    
+                    # Display the page image in a scrollable container
+                    st.markdown('<div class="pdf-page-viewer">', unsafe_allow_html=True)
+                    st.image(
+                        current_page['image_data'],
+                        use_container_width=True
+                    )
+                    st.markdown('</div>', unsafe_allow_html=True)
+                    
+                    # Page info below the image
+                    st.caption(f"📄 Page {current_page['page_num']} of {total_pages}")
+                    
+            else:
+                st.info("📄 PDF preview not available")
+        
+        # Continue with main column for image selection
+        with main_col:
+            st.divider()
+            
+            # Current selection
+            current_images = section.get('image_indices', [])
+            
+            if current_images:
+                st.markdown(f"**✅ {len(current_images)} image(s) selected:**")
+                
+                sel_cols = st.columns(min(len(current_images), 4))
+                for idx, img_idx in enumerate(current_images):
+                    with sel_cols[idx % 4]:
+                        if img_idx < len(st.session_state.extracted_images):
+                            img_data = st.session_state.extracted_images[img_idx]
+                            
+                            # Render uniform image box
+                            render_uniform_image(img_data['data'], f"selected_{current_idx}_{img_idx}")
+                            st.caption(f"#{idx + 1}")
+                            
+                            if st.button("🗑️ Remove", key=f"rem_{current_idx}_{img_idx}_{idx}", use_container_width=True):
+                                current_images.remove(img_idx)
                                 section['image_indices'] = current_images
-                                st.success("Added!")
                                 st.rerun()
+            else:
+                st.info("ℹ️ No images selected for this section yet")
+            
+            st.divider()
+            
+            # 🧠 AI-FILTERED IMAGES: Show only relevant images for this section
+            st.markdown("### 🖼️ Click to Add Images:")
+            
+            # Toggle for AI filtering
+            use_ai_filtering = st.session_state.get('use_ai_image_filtering', True)
+            if st.session_state.get('ai_image_analysis_done', False):
+                use_ai_filtering = st.checkbox(
+                    "🧠 Show only AI-recommended images for this section",
+                    value=use_ai_filtering,
+                    key=f"ai_filter_toggle_{current_idx}",
+                    help="When enabled, only shows images that OpenAI Vision identified as relevant to this section"
+                )
+                st.session_state['use_ai_image_filtering'] = use_ai_filtering
+            
+            excluded_images = st.session_state.get('excluded_images', set())
+            
+            # Get AI mapping if available
+            section_image_map = st.session_state.get('ai_image_section_mapping', {})
+            section_id = section.get('id')
+            
+            # Filter available images based on:
+            # 1. Not excluded
+            # 2. AI relevance to this section (if AI analysis was done)
+            all_available = [
+                i for i, img in enumerate(st.session_state.extracted_images)
+                if img['filename'] not in excluded_images
+            ]
+            
+            if use_ai_filtering and section_image_map and section_id is not None:
+                # AI analysis done - filter by relevance
+                # Try multiple key formats
+                section_key = f"section_{section_id}"  # section_0, section_1, etc.
+                section_key_alt = str(section_id)  # "0", "1", etc.
+                
+                # Find relevant images using any matching key
+                relevant_image_indices = []
+                for key in [section_key, section_key_alt]:
+                    if key in section_image_map:
+                        relevant_image_indices = [item['image_index'] for item in section_image_map[key]]
+                        break
+                
+                if relevant_image_indices:
+                    # Filter to only show relevant images
+                    available_images = [i for i in all_available if i in relevant_image_indices]
+                    
+                    # Show AI info
+                    st.info(f"🧠 AI filtered: Showing {len(available_images)} relevant image(s) out of {len(all_available)} total")
+                    
+                    # Show relevance reasons
+                    matching_key = section_key if section_key in section_image_map else section_key_alt
+                    if matching_key in section_image_map:
+                        with st.expander("🔍 Why these images?", expanded=False):
+                            for img_info in section_image_map[matching_key]:
+                                img_idx = img_info['image_index']
+                                if img_idx in available_images:
+                                    relevance = img_info.get('relevance', 0)
+                                    reason = img_info.get('reason', '')
+                                    st.caption(f"**Image {img_idx + 1}:** {reason} (Relevance: {relevance:.0%})")
+                else:
+                    # No relevant images found - show all available
+                    available_images = all_available
+                    st.warning(f"⚠️ AI found no specific matches for '{section['title']}'. Showing all {len(available_images)} available images.")
+            else:
+                # No AI analysis - show all available
+                available_images = all_available
+                if not st.session_state.get('ai_image_analysis_done', False):
+                    st.info(f"📊 Showing all {len(available_images)} available images (AI analysis not available)")
+                else:
+                    st.info(f"📊 Showing all {len(available_images)} available images")
+            
+            if not available_images:
+                st.warning("⚠️ No available images! Go back to Step 2 to include images.")
+            else:
+                st.caption(f"{len(available_images)} image(s) available for this section")
+                
+                # Show in grid (4 per row)
+                cols_per_row = 4
+                
+                for i in range(0, len(available_images), cols_per_row):
+                    cols = st.columns(cols_per_row)
+                    
+                    for col_idx, img_idx in enumerate(available_images[i:i+cols_per_row]):
+                        with cols[col_idx]:
+                            img_data = st.session_state.extracted_images[img_idx]
+                            
+                            # Render uniform image box
+                            render_uniform_image(img_data['data'], f"assign_{current_idx}_{img_idx}")
+                            
+                            already_selected = img_idx in current_images
+                            
+                            if already_selected:
+                                st.info("✅ Added")
+                            else:
+                                if st.button(f"➕ Add", key=f"add_{current_idx}_{img_idx}", 
+                                           use_container_width=True, type="primary"):
+                                    current_images.append(img_idx)
+                                    section['image_indices'] = current_images
+                                    st.success("Added!")
+                                    st.rerun()
         
         # Navigation
         st.divider()

@@ -1,6 +1,16 @@
 # Deployment Guide
 
-## Docker Deployment
+## ⚠️ Two Deployment Methods
+
+### Method 1: Deploy via Docker Image (No Git Required) - **RECOMMENDED**
+See [DOCKER_DEPLOYMENT.md](DOCKER_DEPLOYMENT.md) for detailed instructions on deploying directly from a Docker image.
+
+### Method 2: Deploy via Git Repository (Below)
+This method builds from source on Render.
+
+---
+
+## Docker Deployment (Local Testing)
 
 ### Building the Docker Image (AMD64)
 

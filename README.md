@@ -114,17 +114,33 @@ docker run -p 8501:8501 \
 
 ## 🚀 Deployment
 
-### Deploy to Render
+### Deploy to Render (Using Docker Image - No Git Required)
 
-This application is ready to deploy to Render with one click:
+**Quick Start:**
 
-1. Push your code to GitHub
-2. Create a new Web Service on Render
-3. Connect your repository
-4. Set environment variables (OPENAI_API_KEY, GEMINI_API_KEY)
-5. Deploy!
+1. **Push Docker image to Docker Hub:**
+   ```bash
+   # Login to Docker Hub
+   docker login
+   
+   # Build and push (replace YOUR_USERNAME with your Docker Hub username)
+   ./deploy.sh
+   # Or manually:
+   docker build --platform linux/amd64 -t YOUR_USERNAME/ai-datasheet-generator:latest .
+   docker push YOUR_USERNAME/ai-datasheet-generator:latest
+   ```
 
-For detailed deployment instructions, see [DEPLOYMENT.md](DEPLOYMENT.md)
+2. **Deploy on Render:**
+   - Go to https://render.com
+   - Create new Web Service
+   - Select "Docker" environment
+   - Enter your image: `YOUR_USERNAME/ai-datasheet-generator:latest`
+   - Set environment variables (OPENAI_API_KEY, GEMINI_API_KEY)
+   - Deploy!
+
+**Detailed Instructions:**
+- See [DOCKER_DEPLOYMENT.md](DOCKER_DEPLOYMENT.md) for complete Docker image deployment guide
+- See [DEPLOYMENT.md](DEPLOYMENT.md) for Git-based deployment (alternative method)
 
 ---
 

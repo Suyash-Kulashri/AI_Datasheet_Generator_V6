@@ -16,6 +16,7 @@ pdf2image
 svgwrite
 python-docx
 Pillow
+opencv-python-headless
 pdf2docx==0.5.6
 markdown
 google-generativeai

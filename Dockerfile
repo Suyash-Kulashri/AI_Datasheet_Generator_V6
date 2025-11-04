@@ -12,13 +12,27 @@ RUN apt-get update && apt-get install -y \
     libpoppler-cpp-dev \
     build-essential \
     wget \
+    curl \
+    libgl1-mesa-glx \
+    libglib2.0-0 \
+    libsm6 \
+    libxext6 \
+    libxrender-dev \
+    libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements first for better caching
 COPY requirements.txt .
 
+# Install opencv-python-headless first to prevent GUI version installation
+RUN pip install --no-cache-dir opencv-python-headless
+
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Force remove opencv-python if it was installed and ensure headless version
+RUN pip uninstall -y opencv-python opencv-contrib-python && \
+    pip install --no-cache-dir --force-reinstall opencv-python-headless || true
 
 # Copy application files
 COPY . .
